@@ -43,7 +43,7 @@ def _(tokens):
 
 
 @app.cell
-def _(d_model, mx, nn, tokens, vocab_size):
+def _(mx, nn, tokens):
     data = mx.array(tokens)
 
     """
@@ -70,35 +70,89 @@ def _(d_model, mx, nn, tokens, vocab_size):
     ## The tokenizer sets the vocab size, which is fed into the GPT class
 
     class Head(nn.Module):
-        def __init__(self):
+        def __init__(self, d_model, d_head):
             super().__init__()
 
-            self.W_q = nn.Linear(d_model, vocab_size)
-            self.W_k = nn.Linear(d_model, vocab_size)
-            self.W_w = nn.Linear(d_model, vocab_size)
+            self.W_q = nn.Linear(d_model, d_head, bias=False)
+            self.W_k = nn.Linear(d_model, d_head, bias=False)
+            self.W_v = nn.Linear(d_model, d_head, bias=False)
+
+        def __call__(self, h):
+            T = h.shape[1]
+
+            q = self.W_q(h)
+            k = self.W_k(h)
+            v = self.W_v(h)
+
+            # q @ k^T
+            scores = q @ k.transpose(0,2,1) / (q.shape[2] ** 0.5)
+
+            mask = mx.triu(mx.ones((T, T)), k=1)
+
+            # nulling out future values
+            scores = mx.where(mask == 1, -mx.inf, scores)
+
+            weights = mx.softmax(scores, axis=-1)
+
+            return weights @ v 
+
+    class MLP(nn.Module):
+        def __init__(self, d_model):
+            super().__init__()
+
+            self.fc1 = nn.Linear(d_model, 4 * d_model)
+            self.fc2 = nn.Linear(4 * d_model, d_model)
+        
 
         def __call__(self, h):
 
-            self.W_q(h)
-            self.W_k(h)
-            self.W_w(h)
+            return self.fc2(nn.gelu(self.fc1(h)))
+
+    class Block(nn.Module):
+        def __init__(self, d_model, n_heads):
+            super().__init__()
+
+            d_head = d_model // n_heads
+            self.heads_out = [Head(d_model, d_head) for _ in range(n_heads)]
+            self.proj = nn.Linear(d_model, d_model)
+            self.mlp = MLP(d_model)
+            self.ln1 = nn.LayerNorm(d_model)
+            self.ln2 = nn.LayerNorm(d_model)
+
+        def __call__(self, h):
+            # (B, T, d_model) in -> (B, T, d_model) out
+            x = self.ln1(h)
+            attention = mx.concatenate([out(x) for out in self.heads_out], axis=-1)
+            projection = self.proj(attention)
+            h = h + projection
+
+            h = h + self.mlp(self.ln2(h))
+            return h
 
     class GPT(nn.Module):
-        def __init__(self, vocab_size, max_seq_length, d_model=128):
+        def __init__(self, vocab_size, max_seq_length, d_model=128, d_heads=32, N=4):
             super().__init__()
 
             self.vocab_size = vocab_size
             self.d_model = d_model
             self.max_seq_length = max_seq_length
-
             self.emb_tok = nn.Embedding(vocab_size, d_model)
             self.emb_pos = nn.Embedding(max_seq_length, d_model) # isnt 
+
+            self.n_heads = d_model // d_heads
+            self.blocks = [Block(d_model, self.n_heads) for _ in range(N)]
+            self.ln_f = nn.LayerNorm(d_model)
+
             self.head = nn.Linear(d_model, vocab_size)
 
         def __call__(self, x):
             pos = mx.arange(x.shape[1])
             h = self.emb_tok(x) + self.emb_pos(pos)
-            return self.head(h)
+
+            for block in self.blocks:
+                h = block(h)
+
+            return self.head(self.ln_f(h))
 
     return GPT, batches, data
 
@@ -117,7 +171,7 @@ def _(GPT, nn, optim, tokenizer):
         logits = model(x)                                   # (B, T, vocab_size)
         return nn.losses.cross_entropy(logits, y).mean()
 
-    return d_model, loss_fn, max_seq_lenght, model, optimizer, vocab_size
+    return d_model, loss_fn, max_seq_lenght, model, optimizer
 
 
 @app.cell
