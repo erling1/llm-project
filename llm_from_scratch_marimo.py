@@ -102,7 +102,7 @@ def _(mx, nn, tokens):
 
             self.fc1 = nn.Linear(d_model, 4 * d_model)
             self.fc2 = nn.Linear(4 * d_model, d_model)
-        
+    
 
         def __call__(self, h):
 
@@ -171,7 +171,7 @@ def _(GPT, nn, optim, tokenizer):
         logits = model(x)                                   # (B, T, vocab_size)
         return nn.losses.cross_entropy(logits, y).mean()
 
-    return d_model, loss_fn, max_seq_lenght, model, optimizer
+    return loss_fn, max_seq_lenght, model, optimizer
 
 
 @app.cell
@@ -183,7 +183,7 @@ def _(batches, data, loss_fn, max_seq_lenght, model, mx, nn, optimizer):
 
     loss_and_grad = nn.value_and_grad(model, loss_fn)
 
-    for step in range(1000):
+    for step in range(10000):
         x, y = batches(train_data, B, max_seq_lenght)
         loss, grads = loss_and_grad(model, x, y)
         optimizer.update(model, grads)
